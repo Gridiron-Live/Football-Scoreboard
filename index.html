@@ -130,6 +130,16 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 @keyframes flash{0%{background:rgba(78,211,127,.28)}100%{background:transparent}}
 .side.scored{animation:flash 2.2s ease-out}
 
+.odds{display:flex;align-items:center;gap:6px;padding:5px 11px;
+  border-top:1px solid rgba(255,255,255,.045);font-size:11.5px;color:var(--ink-faint);
+  white-space:nowrap;overflow:hidden}
+.odds .ln{color:var(--ink-dim);font-weight:600}
+.odds .ml{font-variant-numeric:tabular-nums}
+.odds .sep{opacity:.4}
+.odds .cov{color:var(--gain);font-weight:600}
+.odds .push{color:var(--live);font-weight:600}
+.odds .bk{margin-left:auto;opacity:.6;font-size:10px;padding-left:6px}
+.odds .bk + .sep,.odds .sep:last-child{display:none}
 .foot{display:flex;align-items:center;gap:8px;padding:6px 11px;border-top:1px solid var(--rule);font-size:11.5px;color:var(--ink-dim);min-height:28px}
 .clock{color:var(--live);font-weight:600;white-space:nowrap}
 .final{color:var(--ink-faint);font-weight:600}
@@ -182,6 +192,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
       </div>
       <input type="date" id="datePick" tabindex="-1" aria-hidden="true">
       <button class="chip" id="fMine"  aria-pressed="false">My teams <span class="n" id="favN"></span></button>
+      <button class="chip" id="fOdds"  aria-pressed="false">Odds</button>
       <button class="chip" id="fLive"  aria-pressed="false">In progress</button>
       <button class="chip" id="fClose" aria-pressed="false">One score</button>
       <button class="chip" id="fRank"  aria-pressed="false">Ranked</button>
@@ -261,8 +272,18 @@ function saveFavs(map){
   try{ window.localStorage.setItem(KEY3, JSON.stringify(Array.from(map))); }catch(e){}
 }
 
+var PREFS = "gridiron.prefs.v1";
+function loadPrefs(){
+  try{ return JSON.parse(window.localStorage.getItem(PREFS)) || {}; }catch(e){ return {}; }
+}
+function savePrefs(o){
+  try{ window.localStorage.setItem(PREFS, JSON.stringify(o)); }catch(e){}
+}
+var prefs = loadPrefs();
+
 var state = {
   day: new Date(),
+  odds: !!prefs.odds,
   league:"all",
   mine:false, live:false, close:false, ranked:false,
   query:"",
@@ -326,6 +347,54 @@ function logoOf(t){
   if(t.logo) return t.logo;
   if(t.logos && t.logos[0] && t.logos[0].href) return t.logos[0].href;
   return "";
+}
+
+/* Odds shapes vary between feed versions: sometimes a flat spread/moneyLine,
+   sometimes nested under current{}. Read whatever is present, trust nothing. */
+function num(v){
+  if(v === null || v === undefined || v === "") return null;
+  if(typeof v === "object") return num(v.value !== undefined ? v.value : v.american);
+  var n = parseFloat(String(v).replace(/^\+/, ""));
+  return isNaN(n) ? null : n;
+}
+
+function oddsOf(comp, home, away){
+  var arr = comp.odds || [];
+  if(!arr.length) return null;
+  var o = arr[0];
+  var cur = o.current || {};
+
+  var line = o.details || (cur.spread && cur.spread.displayValue) || "";
+  if(line === "EVEN" || line === "EV") line = "Even";
+
+  // spread, expressed relative to the home team
+  var spread = null;
+  var m = /^\s*(.+?)\s+([+-]?\d+(?:\.\d+)?)\s*$/.exec(o.details || "");
+  if(m){
+    var who = m[1].trim().toUpperCase(), val = parseFloat(m[2]);
+    if(who === String(home.abbr).toUpperCase())      spread = val;
+    else if(who === String(away.abbr).toUpperCase()) spread = -val;
+  }
+  if(spread === null) spread = num(o.spread);
+  if(spread === null && cur.spread) spread = num(cur.spread.american || cur.spread.value);
+
+  var ho = o.homeTeamOdds || {}, ao = o.awayTeamOdds || {};
+  var homeML = num(ho.moneyLine), awayML = num(ao.moneyLine);
+  if(homeML === null && cur.moneyline && cur.moneyline.home)
+    homeML = num((cur.moneyline.home.close || cur.moneyline.home.open || cur.moneyline.home).odds);
+  if(awayML === null && cur.moneyline && cur.moneyline.away)
+    awayML = num((cur.moneyline.away.close || cur.moneyline.away.open || cur.moneyline.away).odds);
+
+  var ou = num(o.overUnder);
+  if(ou === null && cur.total) ou = num(cur.total.american || cur.total.value);
+
+  if(!line && homeML === null && awayML === null && ou === null) return null;
+
+  return {
+    line: line, spread: spread, ou: ou,
+    homeML: homeML, awayML: awayML,
+    book: (o.provider && o.provider.name) || ""
+  };
 }
 
 function toGame(ev, leagueKey){
@@ -401,6 +470,7 @@ function toGame(ev, leagueKey){
     tv: tv,
     kickoff: isNaN(when) ? 0 : when,
     timeValid: comp.timeValid !== false,
+    odds: oddsOf(comp, h, a),
     margin: Math.abs(a.score - h.score),
     ranked: !!(a.rank || h.rank),
     link: link
@@ -774,6 +844,35 @@ function sideHTML(g, t, which, ahead){
   '</div>';
 }
 
+function fmtML(v){
+  if(v === null || v === undefined) return "\u2014";
+  return (v > 0 ? "+" : "") + v;
+}
+
+function oddsHTML(g){
+  if(!state.odds || !g.odds) return "";
+  var o = g.odds, bits = [];
+
+  if(o.line) bits.push('<span class="ln">' + esc(o.line) + '</span>');
+  if(o.ou !== null) bits.push('<span>O/U ' + o.ou + '</span>');
+  if(o.homeML !== null || o.awayML !== null){
+    bits.push('<span class="ml">' + esc(g.away.abbr) + " " + fmtML(o.awayML) +
+              " / " + esc(g.home.abbr) + " " + fmtML(o.homeML) + '</span>');
+  }
+
+  // once it's over, the thing people actually want to know
+  if(g.state === "post" && o.spread !== null){
+    var edge = (g.home.score - g.away.score) + o.spread;
+    bits.push(edge === 0
+      ? '<span class="push">push</span>'
+      : '<span class="cov">' + esc(edge > 0 ? g.home.abbr : g.away.abbr) + ' covered</span>');
+  }
+
+  if(!bits.length) return "";
+  if(o.book) bits.push('<span class="bk">' + esc(o.book) + '</span>');
+  return '<div class="odds">' + bits.join('<span class="sep">\u00b7</span>') + '</div>';
+}
+
 function gameHTML(g, showLeague, ahead){
   var foot;
   if(ahead){
@@ -801,6 +900,7 @@ function gameHTML(g, showLeague, ahead){
     '<span style="background:' + esc(g.home.color) + '"></span></span>' +
     sideHTML(g, g.away, "a", ahead) +
     sideHTML(g, g.home, "h", ahead) +
+    oddsHTML(g) +
     '<div class="foot">' + foot + badge + right + '</div>' +
   '</div>';
 }
@@ -913,6 +1013,14 @@ function toggle(sel, key){
   });
 }
 toggle("#fMine","mine"); toggle("#fLive","live"); toggle("#fClose","close"); toggle("#fRank","ranked");
+
+$("#fOdds").addEventListener("click", function(){
+  state.odds = !state.odds;
+  $("#fOdds").setAttribute("aria-pressed", String(state.odds));
+  prefs.odds = state.odds; savePrefs(prefs);
+  render();
+});
+$("#fOdds").setAttribute("aria-pressed", String(state.odds));
 
 $("#search").addEventListener("input", function(e){ state.query = e.target.value; render(); });
 $("#prevDay").addEventListener("click", function(){ shiftDay(-1); });
