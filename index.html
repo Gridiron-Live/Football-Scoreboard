@@ -272,7 +272,9 @@ function spanList(from, days, chunkDays){
 var LEAGUE_LABEL = {nfl:"NFL", fbs:"FBS", fcs:"FCS", d2:"DII", d3:"DIII"};
 var AHEAD_TTL  = 15 * 60 * 1000;
 var AHEAD_DAYS  = 45;   // far enough to cover bowl season and the NFL playoffs
-var AHEAD_CHUNK = 16;   // asked for in short spans; ESPN refuses very large ones
+var AHEAD_CHUNK = 16;
+var DAY_BATCH   = 6;    // days per round in the single-date fallback
+var DAY_BUDGET  = 100;  // ceiling on single-date requests per scan   // asked for in short spans; ESPN refuses very large ones
 
 /* ---------- persistence ---------- */
 var KEY3 = "gridiron.favorites.v3";
@@ -636,53 +638,127 @@ function loadAhead(force){
   if(!force && state.ahead && (Date.now() - state.ahead.at) < AHEAD_TTL) return;
 
   var from = new Date(); from.setHours(0,0,0,0);
-  var spans = spanList(from, AHEAD_DAYS, AHEAD_CHUNK);
-
-  // one job per feed per span, so a single refusal costs only its own slice
-  var jobs = [];
-  FEEDS.forEach(function(f){
-    spans.forEach(function(sp){ jobs.push({ feed:f, url:feedUrl(f, sp) }); });
-  });
+  var lgs  = favLeagues();
+  var feeds = FEEDS.filter(function(f){ return lgs.indexOf(f.key) !== -1; });
+  if(!feeds.length) feeds = FEEDS;
 
   state.aheadLoading = true;
   state.aheadWhy = "";
-  state.aheadUrl = jobs.length ? jobs[0].url : "";
+  state.aheadUrl = "";
   render();
 
-  Promise.allSettled(jobs.map(function(j){
-    return fetch(j.url, {cache:"no-store"}).then(function(r){
+  function get(url){
+    return fetch(url, {cache:"no-store"}).then(function(r){
       if(!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     });
-  })).then(function(res){
-    var games = [], ok = 0, why = {};
-    res.forEach(function(r, i){
-      if(r.status !== "fulfilled"){
-        why[String(r.reason && r.reason.message || "error")] = 1;
-        return;
-      }
-      ok++;
-      (r.value.events || []).forEach(function(ev){
-        var g = toGame(ev, jobs[i].feed.key);
-        if(g) games.push(g);
-      });
+  }
+  function harvest(json, feedKey, into){
+    (json.events || []).forEach(function(ev){
+      var g = toGame(ev, feedKey);
+      if(g) into.push(g);
     });
-
+  }
+  function finish(games, failed, why, firstUrl){
     state.aheadLoading = false;
-    state.aheadFailed  = (ok === 0);
-    state.aheadWhy     = Object.keys(why).slice(0,2).join(", ");
-    if(ok === 0){ render(); return; }
-
-    var seen = {};
-    state.ahead = {
-      at: Date.now(),
-      games: games.filter(function(g){
+    state.aheadFailed  = failed;
+    state.aheadWhy     = why || "";
+    state.aheadUrl     = firstUrl || "";
+    if(!failed){
+      var seen = {};
+      state.ahead = { at: Date.now(), games: games.filter(function(g){
         if(seen[g.id]) return false;
         seen[g.id] = 1; return true;
-      })
-    };
+      })};
+      var changed = false;
+      state.ahead.games.forEach(function(g){
+        [g.away, g.home].forEach(function(t){
+          var fav = favOf(g, t);
+          if(fav && !fav.lg){ fav.lg = g.league; changed = true; }
+        });
+      });
+      if(changed) saveFavs(state.favs);
+    }
+    render();
+  }
 
-    // the scan also tells us which division each favourite plays in
+  /* Fast path: ask for whole date ranges. Cheap when ESPN accepts them. */
+  var spans = spanList(from, AHEAD_DAYS, AHEAD_CHUNK);
+  var rangeJobs = [];
+  feeds.forEach(function(f){
+    spans.forEach(function(sp){ rangeJobs.push({ feed:f, url:feedUrl(f, sp) }); });
+  });
+
+  Promise.allSettled(rangeJobs.map(function(j){ return get(j.url); })).then(function(res){
+    var games = [], ok = 0, why = {};
+    res.forEach(function(r, i){
+      if(r.status !== "fulfilled"){ why[String(r.reason && r.reason.message || "error")] = 1; return; }
+      ok++; harvest(r.value, rangeJobs[i].feed.key, games);
+    });
+    if(ok > 0) return finish(games, false);
+
+    /* Ranges refused. Fall back to single-date requests, which are the
+       same shape the day board uses and are known to work. Batched so we
+       never fire more than a handful at once. */
+    dayScan(feeds, from, Object.keys(why).slice(0,2).join(", "),
+            rangeJobs.length ? rangeJobs[0].url : "");
+  });
+}
+
+/* Walk the window one day at a time, a few days per round. */
+function dayScan(feeds, from, rangeWhy, rangeUrl){
+  var games = [], ok = 0, why = {}, firstUrl = "", day = 0;
+  // keep the total number of requests sane when several divisions are followed
+  var maxDay = Math.max(13, Math.min(AHEAD_DAYS, Math.floor(DAY_BUDGET / feeds.length)));
+
+  function round(){
+    if(day > maxDay){
+      return finishScan();
+    }
+    var jobs = [];
+    for(var n = 0; n < DAY_BATCH && day <= maxDay; n++, day++){
+      var d = new Date(from.getTime() + day * 86400000);
+      var ds = stamp(d);
+      feeds.forEach(function(f){ jobs.push({ feed:f, url:feedUrl(f, ds) }); });
+    }
+    Promise.allSettled(jobs.map(function(j){
+      return fetch(j.url, {cache:"no-store"}).then(function(r){
+        if(!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      });
+    })).then(function(res){
+      res.forEach(function(r, i){
+        if(r.status !== "fulfilled"){
+          why[String(r.reason && r.reason.message || "error")] = 1;
+          if(!firstUrl) firstUrl = jobs[i].url;
+          return;
+        }
+        ok++;
+        (r.value.events || []).forEach(function(ev){
+          var g = toGame(ev, jobs[i].feed.key);
+          if(g) games.push(g);
+        });
+      });
+      round();
+    });
+  }
+
+  function finishScan(){
+    state.aheadLoading = false;
+    if(ok === 0){
+      state.aheadFailed = true;
+      state.aheadWhy = Object.keys(why).slice(0,2).join(", ") || rangeWhy;
+      state.aheadUrl = firstUrl || rangeUrl;
+      render();
+      return;
+    }
+    state.aheadFailed = false;
+    state.aheadWhy = ""; state.aheadUrl = "";
+    var seen = {};
+    state.ahead = { at: Date.now(), games: games.filter(function(g){
+      if(seen[g.id]) return false;
+      seen[g.id] = 1; return true;
+    })};
     var changed = false;
     state.ahead.games.forEach(function(g){
       [g.away, g.home].forEach(function(t){
@@ -691,9 +767,23 @@ function loadAhead(force){
       });
     });
     if(changed) saveFavs(state.favs);
-
     render();
+  }
+
+  round();
+}
+
+/* Which feeds are worth scanning: only leagues the user follows.
+   A favourite with no recorded division falls back to its whole side. */
+function favLeagues(){
+  var set = {};
+  state.favs.forEach(function(f){
+    if(f.lg){ set[f.lg] = 1; return; }
+    if(f.path === "nfl") set.nfl = 1;
+    else { set.fbs = 1; set.fcs = 1; set.d2 = 1; set.d3 = 1; }
   });
+  var keys = Object.keys(set);
+  return keys.length ? keys : FEEDS.map(function(f){ return f.key; });
 }
 
 /* every upcoming game involving a favourite, across the whole window */
@@ -1063,7 +1153,8 @@ function render(){
   var fullSched = state.sched;
   /* An explicit toggle always shows the band, even with nothing starred,
      so the reason is visible instead of the band silently vanishing. */
-  var showAhead = fullSched || state.mine || (state.favs.size > 0 && mine.length === 0);
+  var showAhead = fullSched || state.mine ||
+                  (state.favs.size > 0 && mine.length === 0 && !state.aheadFailed);
   var ahead = showAhead ? (fullSched ? favSchedule() : nextUp()) : [];
   if(state.league !== "all"){
     ahead = ahead.filter(function(g){ return g.league === state.league; });
