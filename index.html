@@ -209,8 +209,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
         <button class="iconbtn" id="nextDay" aria-label="Next day">&#8250;</button>
         <button class="iconbtn" id="nextWeek" aria-label="Forward one week">&#187;</button>
       </div>
-      <button class="chip" id="fMine"  aria-pressed="false">My teams <span class="n" id="favN"></span></button>
-      <button class="chip" id="fSched" aria-pressed="false">Next game</button>
+      <button class="chip" id="fMine"  aria-pressed="false" title="Your teams today, plus each one's next game">My teams <span class="n" id="favN"></span></button>
       <button class="chip" id="fOdds"  aria-pressed="false">Odds</button>
       <button class="chip" id="fLive"  aria-pressed="false">In progress</button>
       <button class="chip" id="fClose" aria-pressed="false">One score</button>
@@ -241,7 +240,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 <script>
 "use strict";
 
-var BUILD = "2026-12-12.8316";   // bumped every release; drives the self-update check
+var BUILD = "2026-12-12.8dc8";   // bumped every release; drives the self-update check
 var API = "https://site.api.espn.com/apis/site/v2/sports/football";
 
 var FEEDS = [
@@ -327,7 +326,6 @@ var prefs = loadPrefs();
 var state = {
   day: new Date(),
   odds: !!prefs.odds,
-  sched: !!prefs.sched,
   league:"all",
   mine:false, live:false, close:false, ranked:false,
   query:"",
@@ -1144,10 +1142,10 @@ function render(){
   var mineSorted = order(mine,"in").concat(order(mine,"pre"), order(mine,"post"));
   var liveRest = order(rest,"in");
 
-  /* The forward view ignores the date picker entirely and shows only each
-     starred team's NEXT game. It appears when asked for, and automatically
-     when the selected date has none of your teams on it. */
-  var showAhead = state.sched || state.mine ||
+  /* The forward view ignores the date picker and shows only each starred
+     team's NEXT game. It rides along with "My teams", and also appears on
+     its own when the selected date has none of your teams on it. */
+  var showAhead = state.mine ||
                   (state.favs.size > 0 && mine.length === 0 && !state.aheadFailed);
   var ahead = showAhead ? nextUp() : [];
   if(state.league !== "all"){
@@ -1225,15 +1223,6 @@ function toggle(sel, key){
   });
 }
 toggle("#fMine","mine"); toggle("#fLive","live"); toggle("#fClose","close"); toggle("#fRank","ranked");
-
-$("#fSched").addEventListener("click", function(){
-  state.sched = !state.sched;
-  $("#fSched").setAttribute("aria-pressed", String(state.sched));
-  prefs.sched = state.sched; savePrefs(prefs);
-  if(state.sched) loadAhead();
-  render();
-});
-$("#fSched").setAttribute("aria-pressed", String(state.sched));
 
 $("#fOdds").addEventListener("click", function(){
   state.odds = !state.odds;
@@ -1367,7 +1356,7 @@ function checkBuild(){
     .then(function(r){ return r.ok ? r.text() : null; })
     .then(function(t){
       if(!t) return;
-      var m = /var BUILD = "([^"]+)"/.exec(t);
+      var m = /^var BUILD = "([^"]+)"/m.exec(t);
       if(m && m[1] !== BUILD){ selfUpdated = true; location.reload(); }
     })["catch"](function(){});
 }
