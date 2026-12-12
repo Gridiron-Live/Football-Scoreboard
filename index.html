@@ -122,12 +122,16 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 .game .edge{position:absolute;left:0;top:0;bottom:0;width:5px;display:flex;flex-direction:column}
 .game .edge span{flex:1}
 
+.ctx{padding:5px 11px 4px;font-size:11px;color:var(--live);
+  border-bottom:1px solid rgba(255,255,255,.045);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .side{display:flex;align-items:center;gap:9px;padding:9px 11px}
 .side + .side{border-top:1px solid rgba(255,255,255,.045)}
 .logo{width:24px;height:24px;object-fit:contain;flex:none}
 .who{min-width:0;flex:1;display:flex;align-items:baseline;gap:6px}
 .rank{font-size:11px;font-weight:600;color:var(--live);flex:none}
-.abbr{font-family:"Barlow Condensed",sans-serif;font-weight:600;font-size:19px;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.abbr{font-family:"Barlow Condensed",sans-serif;font-weight:600;font-size:18px;
+  letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .rec{font-size:11.5px;color:var(--ink-faint);flex:none}
 .poss{width:6px;height:6px;border-radius:50%;background:var(--live);flex:none;align-self:center}
 .pts{font-family:"Barlow Condensed",sans-serif;font-weight:700;font-size:23px;min-width:32px;text-align:right;flex:none}
@@ -148,7 +152,6 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 .odds .cov{color:var(--gain);font-weight:600}
 .odds .push{color:var(--live);font-weight:600}
 .odds .bk{margin-left:auto;opacity:.6;font-size:10px;padding-left:6px}
-.odds .bk + .sep,.odds .sep:last-child{display:none}
 .foot{display:flex;align-items:center;gap:8px;padding:6px 11px;border-top:1px solid var(--rule);font-size:11.5px;color:var(--ink-dim);min-height:28px}
 .clock{color:var(--live);font-weight:600;white-space:nowrap}
 .final{color:var(--ink-faint);font-weight:600}
@@ -205,6 +208,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
         <button class="iconbtn" id="nextWeek" aria-label="Forward one week">&#187;</button>
       </div>
       <button class="chip" id="fMine"  aria-pressed="false">My teams <span class="n" id="favN"></span></button>
+      <button class="chip" id="fSched" aria-pressed="false">My schedule</button>
       <button class="chip" id="fOdds"  aria-pressed="false">Odds</button>
       <button class="chip" id="fLive"  aria-pressed="false">In progress</button>
       <button class="chip" id="fClose" aria-pressed="false">One score</button>
@@ -238,15 +242,22 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 var API = "https://site.api.espn.com/apis/site/v2/sports/football";
 
 var FEEDS = [
-  { key:"nfl", url:function(d){ return API+"/nfl/scoreboard?limit=100&dates="+d; } },
-  { key:"fbs", url:function(d){ return API+"/college-football/scoreboard?groups=80&limit=200&dates="+d; } },
-  { key:"fcs", url:function(d){ return API+"/college-football/scoreboard?groups=81&limit=200&dates="+d; } },
-  { key:"d2",  url:function(d){ return API+"/college-football/scoreboard?groups=57&limit=300&dates="+d; } },
-  { key:"d3",  url:function(d){ return API+"/college-football/scoreboard?groups=58&limit=400&dates="+d; } }
+  { key:"nfl", path:"nfl",              group:null },
+  { key:"fbs", path:"college-football", group:80 },
+  { key:"fcs", path:"college-football", group:81 },
+  { key:"d2",  path:"college-football", group:57 },
+  { key:"d3",  path:"college-football", group:58 }
 ];
+
+/* One day needs a small limit; a multi-week span needs a big one, or ESPN
+   truncates and games silently go missing from the schedule view. */
+function feedUrl(f, dates, limit){
+  return API + "/" + f.path + "/scoreboard?limit=" + (limit || 200) +
+         (f.group ? "&groups=" + f.group : "") + "&dates=" + dates;
+}
 var LEAGUE_LABEL = {nfl:"NFL", fbs:"FBS", fcs:"FCS", d2:"DII", d3:"DIII"};
 var AHEAD_TTL  = 15 * 60 * 1000;
-var AHEAD_DAYS = 21;
+var AHEAD_DAYS = 45;   // far enough to cover bowl season and the NFL playoffs
 
 /* ---------- persistence ---------- */
 var KEY3 = "gridiron.favorites.v3";
@@ -297,6 +308,7 @@ var prefs = loadPrefs();
 var state = {
   day: new Date(),
   odds: !!prefs.odds,
+  sched: !!prefs.sched,
   league:"all",
   mine:false, live:false, close:false, ranked:false,
   query:"",
@@ -356,6 +368,16 @@ function scoreOf(c){
   var n = parseInt(s, 10);
   return isNaN(n) ? 0 : n;
 }
+/* ESPN's shortDisplayName is the label its own apps use on a scoreboard:
+   the nickname for pro teams ("Steelers") and the school for college
+   ("North Carolina", "Jax State"). Abbreviations stay for tight spots. */
+function dispOf(t, lg){
+  var sd = (t.shortDisplayName || "").trim();
+  if(sd) return sd;
+  if(lg === "nfl") return t.name || t.location || t.abbreviation || "\u2014";
+  return t.location || t.name || t.abbreviation || "\u2014";
+}
+
 function logoOf(t){
   if(t.logo) return t.logo;
   if(t.logos && t.logos[0] && t.logos[0].href) return t.logos[0].href;
@@ -410,6 +432,34 @@ function oddsOf(comp, home, away){
   };
 }
 
+/* What kind of game this is: a bowl, a playoff round, a named classic.
+   Tiers, most trustworthy first. Tier 1 is observed in the live feed (a
+   regular-season game carried "Aer Lingus College Football Classic").
+   Tiers 2-3 are inference, so they stay vague rather than risk being wrong. */
+var NFL_ROUND = {1:"Wild Card", 2:"Divisional", 3:"Conference Championship", 5:"Super Bowl"};
+
+function contextOf(ev, comp, leagueKey){
+  // 1. an explicit note on the competition — bowls, CFP, named games
+  var notes = comp.notes || [], i, h;
+  for(i = 0; i < notes.length; i++){
+    h = (notes[i] && notes[i].headline || "").trim();
+    if(h) return h;
+  }
+
+  // 2. a week label, when ESPN ships one and it says more than "Week 9"
+  var wk = ev.week || {};
+  var wt = (wk.text || wk.label || "").trim();
+  if(wt && !/^week\s*\d+$/i.test(wt)) return wt;
+
+  // 3. postseason, inferred from the season type
+  var sType = (ev.season && ev.season.type) || 0;
+  if(sType === 3){
+    if(leagueKey === "nfl") return NFL_ROUND[wk.number] || "Postseason";
+    return "Postseason";
+  }
+  return "";
+}
+
 function toGame(ev, leagueKey){
   var comp = ev.competitions && ev.competitions[0];
   if(!comp) return null;
@@ -439,6 +489,7 @@ function toGame(ev, leagueKey){
     return {
       id: String(t.id || ""),
       abbr: t.abbreviation || t.shortDisplayName || t.displayName || "\u2014",
+      disp: dispOf(t, leagueKey),
       full: t.displayName || t.shortDisplayName || "",
       hay: hay,
       logo: logoOf(t),
@@ -483,6 +534,7 @@ function toGame(ev, leagueKey){
     tv: tv,
     kickoff: isNaN(when) ? 0 : when,
     timeValid: comp.timeValid !== false,
+    context: contextOf(ev, comp, leagueKey),
     odds: oddsOf(comp, h, a),
     margin: Math.abs(a.score - h.score),
     ranked: !!(a.rank || h.rank),
@@ -501,7 +553,7 @@ function isMine(g){ return isFav(g, g.away) || isFav(g, g.home); }
 function load(){
   var day = stamp(state.day);
   var jobs = FEEDS.map(function(f){
-    return fetch(f.url(day), {cache:"no-store"}).then(function(r){
+    return fetch(feedUrl(f, day, 300), {cache:"no-store"}).then(function(r){
       if(!r.ok) throw new Error(r.status);
       return r.json();
     });
@@ -575,7 +627,7 @@ function loadAhead(force){
   render();
 
   Promise.allSettled(FEEDS.map(function(f){
-    return fetch(f.url(span), {cache:"no-store"}).then(function(r){
+    return fetch(feedUrl(f, span, 1000), {cache:"no-store"}).then(function(r){
       if(!r.ok) throw new Error(r.status);
       return r.json();
     });
@@ -615,6 +667,24 @@ function loadAhead(force){
 
     render();
   });
+}
+
+/* every upcoming game involving a favourite, across the whole window */
+function favSchedule(){
+  if(!state.ahead) return [];
+  var floor = startOfToday();
+  var seen = {}, out = [], onBoard = {};
+  state.games.forEach(function(g){ onBoard[g.id] = 1; });
+
+  state.ahead.games.forEach(function(g){
+    if(g.state === "post") return;
+    if(g.kickoff && g.kickoff < floor) return;
+    if(seen[g.id] || onBoard[g.id]) return;
+    if(!isMine(g)) return;
+    seen[g.id] = 1;
+    out.push(g);
+  });
+  return out.sort(function(a,b){ return a.kickoff - b.kickoff; });
 }
 
 /* each favourite's next game, deduped, soonest first */
@@ -660,7 +730,7 @@ function buildIndex(force){
   var span  = stamp(new Date(base.getTime() - 10*86400000)) + "-" +
               stamp(new Date(base.getTime() + 31*86400000));
 
-  var jobs = FEEDS.map(function(f){ return {kind:"board", lg:f.key, url:f.url(span)}; });
+  var jobs = FEEDS.map(function(f){ return {kind:"board", lg:f.key, url:feedUrl(f, span, 1000)}; });
   jobs.push({kind:"teams", path:"nfl",              lg:"nfl", url:API + "/nfl/teams?limit=100"});
   jobs.push({kind:"teams", path:"college-football", lg:null,  url:API + "/college-football/teams?limit=1000"});
 
@@ -846,7 +916,8 @@ function sideHTML(g, t, which, ahead){
     (t.logo ? '<img class="logo" src="' + esc(t.logo) + '" alt="" loading="lazy">' : '<span class="logo"></span>') +
     '<span class="who">' +
       (t.rank ? '<span class="rank">' + t.rank + '</span>' : '') +
-      '<span class="abbr">' + esc(t.abbr) + '</span>' +
+      '<span class="abbr" title="' + esc(t.full || t.disp || t.abbr) + '">' +
+        esc(t.disp || t.abbr) + '</span>' +
       (t.record ? '<span class="rec">' + esc(t.record) + '</span>' : '') +
     '</span>' +
     (ball ? '<span class="poss" title="Has possession"></span>' : '') +
@@ -882,8 +953,8 @@ function oddsHTML(g){
   }
 
   if(!bits.length) return "";
-  if(o.book) bits.push('<span class="bk">' + esc(o.book) + '</span>');
-  return '<div class="odds">' + bits.join('<span class="sep">\u00b7</span>') + '</div>';
+  var book = o.book ? '<span class="bk">' + esc(o.book) + '</span>' : '';
+  return '<div class="odds">' + bits.join('<span class="sep">\u00b7</span>') + book + '</div>';
 }
 
 function gameHTML(g, showLeague, ahead){
@@ -907,10 +978,14 @@ function gameHTML(g, showLeague, ahead){
     ? '<button class="jump" data-jump="' + g.kickoff + '">Go to day</button>'
     : (g.tv ? '<span class="tv">' + esc(g.tv) + '</span>' : '');
 
+  var ctx = g.context
+    ? '<div class="ctx" title="' + esc(g.context) + '">' + esc(g.context) + '</div>'
+    : '';
+
   return '<div class="game' + (g.state==="in"?" is-live":"") + (isMine(g)?" is-mine":"") + (ahead?" ahead":"") +
     '" role="link" tabindex="0" data-open="' + esc(g.link) + '">' +
     '<span class="edge"><span style="background:' + esc(g.away.color) + '"></span>' +
-    '<span style="background:' + esc(g.home.color) + '"></span></span>' +
+    '<span style="background:' + esc(g.home.color) + '"></span></span>' + ctx +
     sideHTML(g, g.away, "a", ahead) +
     sideHTML(g, g.home, "h", ahead) +
     oddsHTML(g) +
@@ -954,25 +1029,31 @@ function render(){
   var mineSorted = order(mine,"in").concat(order(mine,"pre"), order(mine,"post"));
   var liveRest = order(rest,"in");
 
-  // the forward scan shows on the My teams view, and any time your
-  // teams have nothing on the date you're looking at
-  var showAhead = state.favs.size > 0 && (state.mine || mine.length === 0);
-  var ahead = showAhead ? nextUp() : [];
+  /* The forward view ignores the date picker entirely.
+     "My schedule" on  -> every upcoming game for your teams.
+     otherwise         -> just each team's next game, and only when the
+                          selected date has nothing of yours on it.        */
+  var fullSched = state.sched;
+  var showAhead = state.favs.size > 0 && (fullSched || state.mine || mine.length === 0);
+  var ahead = showAhead ? (fullSched ? favSchedule() : nextUp()) : [];
   if(state.league !== "all"){
     ahead = ahead.filter(function(g){ return g.league === state.league; });
   }
+  var aheadTitle = fullSched ? "My schedule" : "Next up";
+  var aheadNote2 = fullSched ? "next " + AHEAD_DAYS + " days" : "regardless of date";
 
   var aheadNote = "";
   if(showAhead && !ahead.length){
-    if(state.aheadLoading)      aheadNote = "Looking up the next " + AHEAD_DAYS + " days\u2026";
-    else if(state.aheadFailed)  aheadNote = "Couldn't load upcoming games.";
-    else if(state.ahead)        aheadNote = "Nothing scheduled for your teams in the next " + AHEAD_DAYS + " days.";
+    if(!state.favs.size)             aheadNote = "Star a few teams and their games will show up here.";
+    else if(state.aheadLoading)      aheadNote = "Looking up the next " + AHEAD_DAYS + " days\u2026";
+    else if(state.aheadFailed)       aheadNote = "Couldn't load upcoming games.";
+    else if(state.ahead)             aheadNote = "Nothing scheduled for your teams in the next " + AHEAD_DAYS + " days.";
   }
 
   var html =
       band("Your teams", mineSorted, "", true) +
-      band("Next up", ahead, "regardless of date", true, true) +
-      (aheadNote ? '<div class="band mine"><h2>Next up</h2><span class="line"></span></div>' +
+      band(aheadTitle, ahead, aheadNote2, true, true) +
+      (aheadNote ? '<div class="band mine"><h2>' + aheadTitle + '</h2><span class="line"></span></div>' +
                    '<p class="empty" style="padding:6px 2px 0">' + aheadNote + '</p>' : "") +
       band("In progress", liveRest, liveRest.length ? "nearest the finish first" : "") +
       band("Upcoming", order(rest,"pre")) +
@@ -1026,6 +1107,15 @@ function toggle(sel, key){
   });
 }
 toggle("#fMine","mine"); toggle("#fLive","live"); toggle("#fClose","close"); toggle("#fRank","ranked");
+
+$("#fSched").addEventListener("click", function(){
+  state.sched = !state.sched;
+  $("#fSched").setAttribute("aria-pressed", String(state.sched));
+  prefs.sched = state.sched; savePrefs(prefs);
+  if(state.sched) loadAhead();
+  render();
+});
+$("#fSched").setAttribute("aria-pressed", String(state.sched));
 
 $("#fOdds").addEventListener("click", function(){
   state.odds = !state.odds;
