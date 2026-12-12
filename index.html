@@ -242,22 +242,36 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 var API = "https://site.api.espn.com/apis/site/v2/sports/football";
 
 var FEEDS = [
-  { key:"nfl", path:"nfl",              group:null },
-  { key:"fbs", path:"college-football", group:80 },
-  { key:"fcs", path:"college-football", group:81 },
-  { key:"d2",  path:"college-football", group:57 },
-  { key:"d3",  path:"college-football", group:58 }
+  { key:"nfl", path:"nfl",              group:null, lim:100 },
+  { key:"fbs", path:"college-football", group:80,   lim:200 },
+  { key:"fcs", path:"college-football", group:81,   lim:200 },
+  { key:"d2",  path:"college-football", group:57,   lim:300 },
+  { key:"d3",  path:"college-football", group:58,   lim:400 }
 ];
 
-/* One day needs a small limit; a multi-week span needs a big one, or ESPN
-   truncates and games silently go missing from the schedule view. */
+/* Keep limits at the modest per-feed values ESPN has always accepted.
+   A long window is covered by asking for several short spans instead of
+   one big one, so no single request is large enough to be refused. */
 function feedUrl(f, dates, limit){
-  return API + "/" + f.path + "/scoreboard?limit=" + (limit || 200) +
-         (f.group ? "&groups=" + f.group : "") + "&dates=" + dates;
+  return API + "/" + f.path + "/scoreboard?" +
+         (f.group ? "groups=" + f.group + "&" : "") +
+         "limit=" + (limit || f.lim || 200) + "&dates=" + dates;
+}
+
+/* Split a day count into consecutive ESPN date ranges of at most chunkDays. */
+function spanList(from, days, chunkDays){
+  var out = [], cur = new Date(from), last = new Date(from.getTime() + days * 86400000);
+  while(cur <= last){
+    var stop = new Date(Math.min(cur.getTime() + (chunkDays - 1) * 86400000, last.getTime()));
+    out.push(stamp(cur) + "-" + stamp(stop));
+    cur = new Date(stop.getTime() + 86400000);
+  }
+  return out;
 }
 var LEAGUE_LABEL = {nfl:"NFL", fbs:"FBS", fcs:"FCS", d2:"DII", d3:"DIII"};
 var AHEAD_TTL  = 15 * 60 * 1000;
-var AHEAD_DAYS = 45;   // far enough to cover bowl season and the NFL playoffs
+var AHEAD_DAYS  = 45;   // far enough to cover bowl season and the NFL playoffs
+var AHEAD_CHUNK = 16;   // asked for in short spans; ESPN refuses very large ones
 
 /* ---------- persistence ---------- */
 var KEY3 = "gridiron.favorites.v3";
@@ -319,6 +333,7 @@ var state = {
   ahead:null,             // {at, games:[]} — the forward scan
   aheadLoading:false,
   aheadFailed:false,
+  aheadWhy:"",
   scores:new Map(), flash:new Map(),
   fetchedAt:null, failed:false, loaded:false
 };
@@ -553,7 +568,7 @@ function isMine(g){ return isFav(g, g.away) || isFav(g, g.home); }
 function load(){
   var day = stamp(state.day);
   var jobs = FEEDS.map(function(f){
-    return fetch(feedUrl(f, day, 300), {cache:"no-store"}).then(function(r){
+    return fetch(feedUrl(f, day), {cache:"no-store"}).then(function(r){
       if(!r.ok) throw new Error(r.status);
       return r.json();
     });
@@ -620,30 +635,40 @@ function loadAhead(force){
   if(!force && state.ahead && (Date.now() - state.ahead.at) < AHEAD_TTL) return;
 
   var from = new Date(); from.setHours(0,0,0,0);
-  var to   = new Date(from.getTime() + AHEAD_DAYS * 86400000);
-  var span = stamp(from) + "-" + stamp(to);
+  var spans = spanList(from, AHEAD_DAYS, AHEAD_CHUNK);
+
+  // one job per feed per span, so a single refusal costs only its own slice
+  var jobs = [];
+  FEEDS.forEach(function(f){
+    spans.forEach(function(sp){ jobs.push({ feed:f, url:feedUrl(f, sp) }); });
+  });
 
   state.aheadLoading = true;
+  state.aheadWhy = "";
   render();
 
-  Promise.allSettled(FEEDS.map(function(f){
-    return fetch(feedUrl(f, span, 1000), {cache:"no-store"}).then(function(r){
-      if(!r.ok) throw new Error(r.status);
+  Promise.allSettled(jobs.map(function(j){
+    return fetch(j.url, {cache:"no-store"}).then(function(r){
+      if(!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     });
   })).then(function(res){
-    var games = [], ok = 0;
+    var games = [], ok = 0, why = {};
     res.forEach(function(r, i){
-      if(r.status !== "fulfilled") return;
+      if(r.status !== "fulfilled"){
+        why[String(r.reason && r.reason.message || "error")] = 1;
+        return;
+      }
       ok++;
       (r.value.events || []).forEach(function(ev){
-        var g = toGame(ev, FEEDS[i].key);
+        var g = toGame(ev, jobs[i].feed.key);
         if(g) games.push(g);
       });
     });
 
     state.aheadLoading = false;
     state.aheadFailed  = (ok === 0);
+    state.aheadWhy     = Object.keys(why).slice(0,2).join(", ");
     if(ok === 0){ render(); return; }
 
     var seen = {};
@@ -730,7 +755,7 @@ function buildIndex(force){
   var span  = stamp(new Date(base.getTime() - 10*86400000)) + "-" +
               stamp(new Date(base.getTime() + 31*86400000));
 
-  var jobs = FEEDS.map(function(f){ return {kind:"board", lg:f.key, url:feedUrl(f, span, 1000)}; });
+  var jobs = FEEDS.map(function(f){ return {kind:"board", lg:f.key, url:feedUrl(f, span)}; });
   jobs.push({kind:"teams", path:"nfl",              lg:"nfl", url:API + "/nfl/teams?limit=100"});
   jobs.push({kind:"teams", path:"college-football", lg:null,  url:API + "/college-football/teams?limit=1000"});
 
@@ -1046,7 +1071,9 @@ function render(){
   if(showAhead && !ahead.length){
     if(!state.favs.size)             aheadNote = "Star a few teams and their games will show up here.";
     else if(state.aheadLoading)      aheadNote = "Looking up the next " + AHEAD_DAYS + " days\u2026";
-    else if(state.aheadFailed)       aheadNote = "Couldn't load upcoming games.";
+    else if(state.aheadFailed)       aheadNote = "Couldn't load upcoming games" +
+                                       (state.aheadWhy ? " (" + state.aheadWhy + ")" : "") +
+                                       ". Retrying shortly.";
     else if(state.ahead)             aheadNote = "Nothing scheduled for your teams in the next " + AHEAD_DAYS + " days.";
   }
 
