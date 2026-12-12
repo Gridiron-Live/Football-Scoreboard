@@ -168,6 +168,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 .notice p{color:var(--ink-dim);margin-top:7px;font-size:13.5px}
 .notice code{background:var(--field);padding:1px 5px;border-radius:3px;font-size:12.5px;color:var(--ink)}
 .empty{color:var(--ink-faint);padding:30px 2px;font-size:14px}
+.diag{color:var(--live);text-decoration:underline}
 
 @media (max-width:760px){ .drawer-in{grid-template-columns:1fr} }
 @media (max-width:560px){
@@ -333,7 +334,7 @@ var state = {
   ahead:null,             // {at, games:[]} — the forward scan
   aheadLoading:false,
   aheadFailed:false,
-  aheadWhy:"",
+  aheadWhy:"", aheadUrl:"",
   scores:new Map(), flash:new Map(),
   fetchedAt:null, failed:false, loaded:false
 };
@@ -645,6 +646,7 @@ function loadAhead(force){
 
   state.aheadLoading = true;
   state.aheadWhy = "";
+  state.aheadUrl = jobs.length ? jobs[0].url : "";
   render();
 
   Promise.allSettled(jobs.map(function(j){
@@ -1059,7 +1061,9 @@ function render(){
      otherwise         -> just each team's next game, and only when the
                           selected date has nothing of yours on it.        */
   var fullSched = state.sched;
-  var showAhead = state.favs.size > 0 && (fullSched || state.mine || mine.length === 0);
+  /* An explicit toggle always shows the band, even with nothing starred,
+     so the reason is visible instead of the band silently vanishing. */
+  var showAhead = fullSched || state.mine || (state.favs.size > 0 && mine.length === 0);
   var ahead = showAhead ? (fullSched ? favSchedule() : nextUp()) : [];
   if(state.league !== "all"){
     ahead = ahead.filter(function(g){ return g.league === state.league; });
@@ -1072,8 +1076,10 @@ function render(){
     if(!state.favs.size)             aheadNote = "Star a few teams and their games will show up here.";
     else if(state.aheadLoading)      aheadNote = "Looking up the next " + AHEAD_DAYS + " days\u2026";
     else if(state.aheadFailed)       aheadNote = "Couldn't load upcoming games" +
-                                       (state.aheadWhy ? " (" + state.aheadWhy + ")" : "") +
-                                       ". Retrying shortly.";
+                                       (state.aheadWhy ? " (" + state.aheadWhy + ")" : "") + ". " +
+                                       (state.aheadUrl
+                                         ? '<a href="' + esc(state.aheadUrl) + '" target="_blank" rel="noopener" class="diag">Open the feed it tried</a>'
+                                         : "");
     else if(state.ahead)             aheadNote = "Nothing scheduled for your teams in the next " + AHEAD_DAYS + " days.";
   }
 
