@@ -240,7 +240,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 <script>
 "use strict";
 
-var BUILD = "2026-12-12.8dc8";   // bumped every release; drives the self-update check
+var BUILD = "2026-12-13.9967";   // bumped every release; drives the self-update check
 var API = "https://site.api.espn.com/apis/site/v2/sports/football";
 
 var FEEDS = [
@@ -612,7 +612,7 @@ function load(){
 
     state.loaded = true;
     render(); schedule();
-    loadAhead();
+    if(state.mine) loadAhead();
   });
 }
 
@@ -1143,10 +1143,9 @@ function render(){
   var liveRest = order(rest,"in");
 
   /* The forward view ignores the date picker and shows only each starred
-     team's NEXT game. It rides along with "My teams", and also appears on
-     its own when the selected date has none of your teams on it. */
-  var showAhead = state.mine ||
-                  (state.favs.size > 0 && mine.length === 0 && !state.aheadFailed);
+     team's NEXT game. It appears ONLY while "My teams" is on, so there is
+     always a way to turn it off. */
+  var showAhead = state.mine;
   var ahead = showAhead ? nextUp() : [];
   if(state.league !== "all"){
     ahead = ahead.filter(function(g){ return g.league === state.league; });
@@ -1366,7 +1365,6 @@ document.addEventListener("visibilitychange", function(){ if(!document.hidden) c
 paintDate();
 paintFavList();
 load();
-loadAhead();
 
 </script>
 </body>
