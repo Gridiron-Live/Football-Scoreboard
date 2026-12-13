@@ -240,7 +240,7 @@ main{max-width:1600px;margin:0 auto;padding:20px 18px 0}
 <script>
 "use strict";
 
-var BUILD = "2026-12-13.9967";   // bumped every release; drives the self-update check
+var BUILD = "2026-12-13.1f55";   // bumped every release; drives the self-update check
 var API = "https://site.api.espn.com/apis/site/v2/sports/football";
 
 var FEEDS = [
@@ -565,6 +565,18 @@ function pathOf(leagueKey){ return leagueKey === "nfl" ? "nfl" : "college-footba
 function uidOf(leagueKey, teamId){ return pathOf(leagueKey) + ":" + teamId; }
 function favOf(g, t){ return state.favs.get(uidOf(g.league, t.id)); }
 function isFav(g, t){ return state.favs.has(uidOf(g.league, t.id)); }
+/* ESPN groups the college postseason into one "week" that runs from the
+   first bowl to the title game, so a single-date query can come back with
+   the whole bowl season. Never trust the feed's scoping: keep only games
+   whose kickoff really lands on the day being viewed. */
+function sameDay(ms, d){
+  if(!ms) return false;
+  var a = new Date(ms);
+  return a.getFullYear() === d.getFullYear() &&
+         a.getMonth()    === d.getMonth() &&
+         a.getDate()     === d.getDate();
+}
+
 function isMine(g){ return isFav(g, g.away) || isFav(g, g.home); }
 
 /* ---------- the day's slate ---------- */
@@ -590,10 +602,11 @@ function load(){
 
     if(ok === 0){ state.failed = true; render(); schedule(); return; }
 
-    var seen = {};
+    var seen = {}, viewing = state.day;
     state.games = games.filter(function(g){
       if(seen[g.id]) return false;
-      seen[g.id] = 1; return true;
+      seen[g.id] = 1;
+      return sameDay(g.kickoff, viewing);
     });
     state.failed = false;
     state.fetchedAt = Date.now();
